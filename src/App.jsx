@@ -1,3 +1,4 @@
+import GuestLobby from "./GuestLobby.jsx";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Radio, Circle, Mic2, Volume2, Wifi, BatteryFull,
@@ -168,6 +169,12 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     logoImage: ""
   });
   const [showJoin, setShowJoin] = useState(false);
+  const [showGuests,setShowGuests]=useState(false);
+  const [guestInvite,setGuestInvite]=useState("");
+  const [guests,setGuests]=useState([]);
+  const [guestError,setGuestError]=useState("");
+  const [privateGuest,setPrivateGuest]=useState(null);
+  const [audienceMessages,setAudienceMessages]=useState([]),[audienceDraft,setAudienceDraft]=useState("");
   const [cameraShareMenuOpen, setCameraShareMenuOpen] = useState(false);
   const [cameraInvite, setCameraInvite] = useState(null);
   const [cameraInviteStatus, setCameraInviteStatus] = useState("");
@@ -241,6 +248,9 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
   const [screenStream, setScreenStream] = useState(null);
   const screenStreamRef = useRef(null);
   const [screenShareStatus, setScreenShareStatus] = useState("SCREEN SHARE OFF");
+  const [socialPlatform,setSocialPlatform]=useState("TikTok");
+  const [socialReturn,setSocialReturn]=useState(false);
+  const [socialConfirmed,setSocialConfirmed]=useState(false);
   const directorStreamRef = useRef(null);
   const directorCameraSwitchingRef = useRef(false);
   const [directorFacingMode, setDirectorFacingMode] = useState("user");
@@ -289,6 +299,10 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     cameraAudio,
     masterAudioSource,
     primarySlot: programComposition.primary,
+    liveGuestSlots: programCameraSlots(programComposition, standby),
+    privateTalk: Boolean(privateGuest),
+    socialReturn,
+    screenOnAir: !standby && [programComposition.primary, programComposition.secondary].includes(SCREEN_SOURCE),
     standby
   };
   programSourcesRef.current = {
@@ -1184,6 +1198,12 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
+    const handleAudienceMessage=m=>setAudienceMessages(old=>[...old,m].slice(-100));
+    socket.on("audience:message",handleAudienceMessage);
+    socket.on("audience:history",setAudienceMessages);
+    socket.on("guest:list", setGuests);
+    const handleGuestError = data => setGuestError(data.message || "Guest action failed");
+    socket.on("guest:error", handleGuestError);
     socket.on("room:cameras", handleRoomCameras);
     socket.on("camera:joined", handleCameraJoined);
     socket.on("camera:reoffer-requested", handleCameraReofferRequested);
@@ -1203,6 +1223,10 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
       disposed = true;
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
+      socket.off("audience:message",handleAudienceMessage);
+      socket.off("audience:history",setAudienceMessages);
+      socket.off("guest:list", setGuests);
+      socket.off("guest:error", handleGuestError);
       socket.off("room:cameras", handleRoomCameras);
       socket.off("camera:joined", handleCameraJoined);
       socket.off("camera:reoffer-requested", handleCameraReofferRequested);
@@ -1885,7 +1909,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     if (programAudioMixerRef.current) {
       syncProgramAudioMixer(programAudioMixerRef.current, programAudioStateRef.current);
     }
-  }, [directorStream, screenStream, wirelessCameras, remoteStreams, cameraAudio, masterAudioSource, programComposition.primary, standby, soundboardStream]);
+  }, [directorStream, screenStream, wirelessCameras, remoteStreams, cameraAudio, masterAudioSource, programComposition, standby, soundboardStream, privateGuest, socialReturn]);
 
   function chooseRecordingMimeType() {
     if (typeof MediaRecorder === "undefined") return "";
@@ -3145,7 +3169,9 @@ async function enableCamera() {
     setScreenShareStatus("SCREEN SHARE OFF");
   }
 
-  async function startScreenShare() {
+  async function startScreenShare(asSocial = false) {
+    if (asSocial && !socialConfirmed) {setScreenShareStatus("Confirm an independent guest source before capturing.");return;}
+    if ([programComposition.primary,programComposition.secondary].includes(SCREEN_SOURCE) && !standby) {setScreenShareStatus("Take another camera before replacing the shared source.");return;}
     if (!navigator.mediaDevices?.getDisplayMedia) {
       setScreenShareStatus("SCREEN / WINDOW SHARING REQUIRES A SUPPORTED DESKTOP BROWSER. iPhone / iPad cannot share other apps here; open Studio in desktop Chrome to share a screen.");
       return;
@@ -3155,6 +3181,8 @@ async function enableCamera() {
       const capture = validateScreenCapture(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }));
       stopScreenShare();
       screenStreamRef.current = capture;
+      setSocialReturn(asSocial === true);
+      updateCameraAudio(SCREEN_SOURCE,{muted:true,solo:false});
       capture.getVideoTracks()[0]?.addEventListener("ended", () => {
         if (screenStreamRef.current !== capture) return;
         screenStreamRef.current = null;
@@ -3946,7 +3974,7 @@ async function enableCamera() {
   const displayNameForCamera = slotId => {
     if (!slotId) return "NO SOURCE SELECTED";
     if (slotId === DIRECTOR_SOURCE) return "DIRECTOR CAM";
-    if (slotId === SCREEN_SOURCE) return "SCREEN / WINDOW";
+    if (slotId === SCREEN_SOURCE) return socialReturn ? `${socialPlatform.toUpperCase()} RETURN` : "SCREEN / WINDOW";
 
     const savedName = cameraNames[String(slotId)] || cameraNames[slotId];
     if (savedName) return savedName;
@@ -4086,6 +4114,8 @@ async function enableCamera() {
 
         <div className="top-actions">
           <span className="network"><i/> {signalStatus}{mediaRelayLimited && " • ⚠ RELAY OFFLINE — LIMITED NETWORK"}</span>
+          <button className="camera-share-trigger" type="button" onClick={()=>{setShowGuests(true);socket.emit("guest:list",{});socket.emit("audience:list",{});}}><Users size={18}/> CHAT / GUESTS</button>
+          <button className="camera-share-trigger" type="button" onClick={()=>document.getElementById("social-return-panel")?.scrollIntoView({behavior:"smooth",block:"center"})}><MonitorUp size={18}/> SOCIAL RETURN</button>
           <div className="camera-share-control">
             <button
               className="camera-share-trigger"
@@ -4827,7 +4857,7 @@ async function enableCamera() {
             </div>
             <div className="external-source-actions">
               {!screenStream ? (
-                <button type="button" onClick={startScreenShare}><MonitorUp size={15}/> SELECT SCREEN / WINDOW</button>
+                <button type="button" onClick={()=>startScreenShare(false)}><MonitorUp size={15}/> SELECT SCREEN / WINDOW</button>
               ) : (
                 <>
                   <button type="button" onClick={putScreenInPreview}><MonitorUp size={15}/> PREVIEW</button>
@@ -4839,6 +4869,21 @@ async function enableCamera() {
             </div>
             <span role="status" className="external-source-status">{screenShareStatus}</span>
             {screenStream && <div className="external-source-preview"><LiveStreamVideo stream={screenStream}/></div>}
+          </div>
+          <div id="social-return-panel" className="external-source-panel social-return-panel">
+            <div className="external-source-copy"><span>SOCIAL RETURN</span><strong>PLATFORM MONITOR / GUEST SOURCE</strong><small>Use an independent, authorized guest window or tab. Never capture your own outgoing live broadcast for rebroadcast; that creates feedback. This is window capture, not a direct social-platform guest API.</small></div>
+            <div className="social-return-options">
+              <label>Platform<select value={socialPlatform} onChange={e=>setSocialPlatform(e.target.value)}>{["TikTok","Instagram","Facebook","YouTube","Twitch","Other"].map(p=><option key={p}>{p}</option>)}</select></label>
+              <label><input type="checkbox" checked={socialConfirmed} onChange={e=>setSocialConfirmed(e.target.checked)}/> I have permission to capture an independent guest feed, not our outgoing program.</label>
+            </div>
+            <div className="external-source-actions">
+              <button type="button" disabled={!socialConfirmed} onClick={()=>startScreenShare(true)}><MonitorUp size={15}/> CAPTURE GUEST WINDOW</button>
+              <button type="button" disabled={!screenStream||!socialReturn} onClick={putScreenInPreview}>PREVIEW</button>
+              <button type="button" disabled={!screenStream||!socialReturn} onClick={putScreenInPip}>ADD AS PiP</button>
+              <button type="button" disabled={!screenStream||!socialReturn} onClick={stopScreenShare}>STOP RETURN</button>
+            </div>
+            <span className="external-source-status" role="status">{screenShareStatus}</span>
+            {socialReturn&&screenStream&&<div className="external-source-preview"><LiveStreamVideo stream={screenStream}/></div>}
           </div>
         </section>
 
@@ -5552,6 +5597,29 @@ async function enableCamera() {
 
       <StudioGuide open={showTips} onClose={() => setShowTips(false)} />
 
+      {showGuests && <div className="modal-backdrop" onClick={()=>setShowGuests(false)}>
+        <div className="join-modal" onClick={e=>e.stopPropagation()}>
+          <button className="modal-close" onClick={()=>setShowGuests(false)}><X/></button>
+          <GuestLobby inviteUrl={guestInvite} guests={guests} network={networkId} room={roomCode} privateGuest={privateGuest} onPrivateChange={(id,active)=>{
+              setPrivateGuest(old=>active?id:old===id?null:old);
+              if(active&&programAudioMixerRef.current){programAudioStateRef.current.privateTalk=true;syncProgramAudioMixer(programAudioMixerRef.current,programAudioStateRef.current);}
+            }}
+            onCreateInvite={async ()=>{
+              const response=await apiFetch("/api/guest/invite",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({room:roomCode})});
+              const data=await response.json();
+              if(!response.ok||!data.invite?.token)throw Error(data.error||"Invitation failed");
+              const q=new URLSearchParams({network:data.invite.networkId,room:data.invite.room,join:data.invite.token});
+              setGuestInvite(publicOrigin()+"/guest?"+q);
+            }}
+            onAdmit={id=>{setGuestError("");socket.emit("guest:admit",{id});}}
+            onDisconnect={id=>socket.emit("guest:disconnect",{id})}
+            onMute={(id,muted)=>{updateCameraAudio(id,{muted});setGuests(list=>list.map(g=>g.id===id?{...g,muted}:g));}}
+          />
+          <p>Admitted guests appear in Multiview. Use Preview and TAKE to put them on air. Enable their microphone in Master Audio.</p>
+          <section aria-label="Audience chat"><h2>Live audience chat</h2><div role="log" style={{maxHeight:220,overflow:"auto"}}>{audienceMessages.map(m=><div key={m.id}><strong>{m.name}</strong> <small>{m.source}</small><p>{m.text}</p>{m.senderId&&<button onClick={()=>socket.emit("audience:invite",{id:m.senderId})}>＋ Invite guest</button>}<button onClick={()=>socket.emit("audience:remove",{id:m.id})}>Remove comment</button></div>)}</div><form onSubmit={e=>{e.preventDefault();if(audienceDraft.trim()){socket.emit("audience:chat",{text:audienceDraft});setAudienceDraft("");}}}><input aria-label="Audience message" maxLength={500} value={audienceDraft} onChange={e=>setAudienceDraft(e.target.value)}/><button type="submit">Send</button></form></section>
+          {guestError&&<p role="alert">{guestError}</p>}
+        </div>
+      </div>}
       {showJoin && (
         <div className="modal-backdrop" onClick={() => setShowJoin(false)}>
           <div className="join-modal" onClick={e => e.stopPropagation()}>

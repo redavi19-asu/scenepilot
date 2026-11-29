@@ -1,3 +1,4 @@
+import PublicGuest from "./PublicGuest.jsx";
 import { hasStudioAccess } from "../shared/subscriptionAccess.js";
 import DesktopAuth from "./DesktopAuth.jsx";
 import { desktopAuthReturn } from "./desktopAuthReturn.js";
@@ -2863,6 +2864,8 @@ export default function ScenePilotPortal() {
       window.alert(error.message || "Account deletion could not be completed.");
     }
   }
+
+  if (cleanPath === "/guest") return <PublicGuest/>;
 
   if (watchMatch) {
     return <WatchPage roomCode={watchMatch[1]}/>;

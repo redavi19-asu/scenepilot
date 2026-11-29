@@ -14,13 +14,16 @@ export function collectProgramAudioSources(state = {}) {
   for (const camera of state.wirelessCameras || []) {
     const stream = state.remoteStreams?.[camera.socketId];
     if (camera.socketId && stream) {
-      sources.push({ id: camera.socketId, slotId: camera.slotId, stream });
+      sources.push({ id: camera.socketId, slotId: camera.slotId, stream, guest: camera.guest === true });
     }
   }
   return sources;
 }
 
 export function programAudioGain(source, state, anySolo) {
+  if (source.id === "screen-share" && state.socialReturn && !state.screenOnAir) return 0;
+  if (state.privateTalk && source.id === "director") return 0;
+  if (source.guest && !(state.liveGuestSlots || []).map(String).includes(String(source.slotId))) return 0;
   if (source.id === "soundboard") return state.standby ? 0 : 1;
   const channel = state.cameraAudio?.[source.id] || DEFAULT_CHANNEL;
   const selected = state.masterAudioSource === "mix" ||
