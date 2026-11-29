@@ -8,10 +8,12 @@ export default function PublicGuest() {
   const [error,setError]=useState("");
   const [messages,setMessages]=useState([]),[draft,setDraft]=useState(""),[invited,setInvited]=useState(false);
   const resources=useRef({});
-  const preview=useRef(null);
+  const preview=useRef(null),privateAudio=useRef(null);
+  const [privateActive,setPrivateActive]=useState(false);
+  function stopTalk(r){r.talk?.close();r.talk=null;r.talkPending=[];if(privateAudio.current)privateAudio.current.srcObject=null;setPrivateActive(false);}
   function stop(){
     const r=resources.current;
-    clearInterval(r.timer); r.peer?.close(); r.ws?.close();
+    clearInterval(r.timer); stopTalk(r); r.peer?.close(); r.ws?.close();
     r.stream?.getTracks().forEach(t=>t.stop()); resources.current={};
   }
   useEffect(()=>()=>stop(),[]);
@@ -39,8 +41,22 @@ export default function PublicGuest() {
           if(event==="audience:history")setMessages(payload);
           if(event==="audience:message")setMessages(old=>[...old,payload].slice(-100));
           if(event==="audience:invited")setInvited(true);
+          if(event==="guest-talk:end"){stopTalk(r);}
+          if(event==="guest-talk:ice"&&payload.candidate){if(r.talk?.remoteDescription)await r.talk.addIceCandidate(payload.candidate);else (r.talkPending ||= []).push(payload.candidate);}
+          if(event==="guest-talk:offer"&&r.stream){
+            const pending=r.talkPending||[];stopTalk(r);
+            const peer=new RTCPeerConnection({iceServers:config.iceServers});r.talk=peer;
+            peer.onicecandidate=e=>{if(e.candidate&&r.talk===peer)send("guest-talk:ice",{target:payload.from,candidate:e.candidate});};
+            peer.ontrack=e=>{if(privateAudio.current&&r.talk===peer){privateAudio.current.srcObject=new MediaStream([e.track]);privateAudio.current.play().catch(()=>setError("Tap private audio player to listen."));}};
+            await peer.setRemoteDescription(payload.description);
+            const track=r.stream.getAudioTracks()[0];if(track){const tr=peer.getTransceivers().find(t=>t.receiver.track.kind==="audio");if(tr){await tr.sender.replaceTrack(track);tr.direction="sendrecv";}}
+            for(const c of pending)await peer.addIceCandidate(c);
+            await peer.setLocalDescription(await peer.createAnswer());
+            if(r.talk===peer){send("guest-talk:answer",{target:payload.from,description:peer.localDescription});setPrivateActive(true);r.talkTarget=payload.from;}
+          }
           if(event==="guest:status") {
             setStatus(payload.status);
+            if(payload.status==="admitted")stopTalk(r);
             if(["ended","full"].includes(payload.status))stop();
           }
           if(event==="webrtc:offer"){
@@ -79,6 +95,7 @@ export default function PublicGuest() {
   }
   function post(e){e.preventDefault();const text=draft.trim();if(!text)return;resources.current.send?.("audience:chat",{text});setDraft("");}
   return <main className="sp-auth-shell"><div className="sp-auth-card">
+    <audio ref={privateAudio} autoPlay controls={privateActive}/>{privateActive&&<div role="status">Private director conversation — not on air. Use headphones. <button onClick={()=>{const r=resources.current;r.send?.("guest-talk:end",{target:r.talkTarget});stopTalk(r);}}>End private talk</button></div>}
     <h1>Join the live show</h1><p>Powered by Urban Director Studio</p>
     <video ref={preview} autoPlay playsInline muted style={{width:"100%",display:mode==="video"&&status!=="idle"?"block":"none"}}/>
     {["idle","ended","full"].includes(status)?<>
