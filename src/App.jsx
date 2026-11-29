@@ -173,6 +173,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
   const [guestInvite,setGuestInvite]=useState("");
   const [guests,setGuests]=useState([]);
   const [guestError,setGuestError]=useState("");
+  const [privateGuest,setPrivateGuest]=useState(null);
   const [audienceMessages,setAudienceMessages]=useState([]),[audienceDraft,setAudienceDraft]=useState("");
   const [cameraShareMenuOpen, setCameraShareMenuOpen] = useState(false);
   const [cameraInvite, setCameraInvite] = useState(null);
@@ -295,6 +296,8 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     cameraAudio,
     masterAudioSource,
     primarySlot: programComposition.primary,
+    liveGuestSlots: programCameraSlots(programComposition, standby),
+    privateTalk: Boolean(privateGuest),
     standby
   };
   programSourcesRef.current = {
@@ -1901,7 +1904,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     if (programAudioMixerRef.current) {
       syncProgramAudioMixer(programAudioMixerRef.current, programAudioStateRef.current);
     }
-  }, [directorStream, screenStream, wirelessCameras, remoteStreams, cameraAudio, masterAudioSource, programComposition.primary, standby, soundboardStream]);
+  }, [directorStream, screenStream, wirelessCameras, remoteStreams, cameraAudio, masterAudioSource, programComposition, standby, soundboardStream, privateGuest]);
 
   function chooseRecordingMimeType() {
     if (typeof MediaRecorder === "undefined") return "";
@@ -5572,7 +5575,10 @@ async function enableCamera() {
       {showGuests && <div className="modal-backdrop" onClick={()=>setShowGuests(false)}>
         <div className="join-modal" onClick={e=>e.stopPropagation()}>
           <button className="modal-close" onClick={()=>setShowGuests(false)}><X/></button>
-          <GuestLobby inviteUrl={guestInvite} guests={guests}
+          <GuestLobby inviteUrl={guestInvite} guests={guests} network={networkId} room={roomCode} privateGuest={privateGuest} onPrivateChange={(id,active)=>{
+              setPrivateGuest(old=>active?id:old===id?null:old);
+              if(active&&programAudioMixerRef.current){programAudioStateRef.current.privateTalk=true;syncProgramAudioMixer(programAudioMixerRef.current,programAudioStateRef.current);}
+            }}
             onCreateInvite={async ()=>{
               const response=await apiFetch("/api/guest/invite",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({room:roomCode})});
               const data=await response.json();
