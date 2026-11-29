@@ -173,6 +173,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
   const [guestInvite,setGuestInvite]=useState("");
   const [guests,setGuests]=useState([]);
   const [guestError,setGuestError]=useState("");
+  const [audienceMessages,setAudienceMessages]=useState([]),[audienceDraft,setAudienceDraft]=useState("");
   const [cameraShareMenuOpen, setCameraShareMenuOpen] = useState(false);
   const [cameraInvite, setCameraInvite] = useState(null);
   const [cameraInviteStatus, setCameraInviteStatus] = useState("");
@@ -1189,6 +1190,9 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
+    const handleAudienceMessage=m=>setAudienceMessages(old=>[...old,m].slice(-100));
+    socket.on("audience:message",handleAudienceMessage);
+    socket.on("audience:history",setAudienceMessages);
     socket.on("guest:list", setGuests);
     const handleGuestError = data => setGuestError(data.message || "Guest action failed");
     socket.on("guest:error", handleGuestError);
@@ -1211,6 +1215,8 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
       disposed = true;
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
+      socket.off("audience:message",handleAudienceMessage);
+      socket.off("audience:history",setAudienceMessages);
       socket.off("guest:list", setGuests);
       socket.off("guest:error", handleGuestError);
       socket.off("room:cameras", handleRoomCameras);
@@ -4096,7 +4102,7 @@ async function enableCamera() {
 
         <div className="top-actions">
           <span className="network"><i/> {signalStatus}{mediaRelayLimited && " • ⚠ RELAY OFFLINE — LIMITED NETWORK"}</span>
-          <button type="button" onClick={()=>{setShowGuests(true);socket.emit("guest:list",{});}}><Users size={18}/> GUESTS</button>
+          <button type="button" onClick={()=>{setShowGuests(true);socket.emit("guest:list",{});socket.emit("audience:list",{});}}><Users size={18}/> CHAT / GUESTS</button>
           <div className="camera-share-control">
             <button
               className="camera-share-trigger"
@@ -5579,6 +5585,7 @@ async function enableCamera() {
             onMute={(id,muted)=>{updateCameraAudio(id,{muted});setGuests(list=>list.map(g=>g.id===id?{...g,muted}:g));}}
           />
           <p>Admitted guests appear in Multiview. Use Preview and TAKE to put them on air. Enable their microphone in Master Audio.</p>
+          <section aria-label="Audience chat"><h2>Live audience chat</h2><div role="log" style={{maxHeight:220,overflow:"auto"}}>{audienceMessages.map(m=><div key={m.id}><strong>{m.name}</strong> <small>{m.source}</small><p>{m.text}</p>{m.senderId&&<button onClick={()=>socket.emit("audience:invite",{id:m.senderId})}>＋ Invite guest</button>}<button onClick={()=>socket.emit("audience:remove",{id:m.id})}>Remove comment</button></div>)}</div><form onSubmit={e=>{e.preventDefault();if(audienceDraft.trim()){socket.emit("audience:chat",{text:audienceDraft});setAudienceDraft("");}}}><input aria-label="Audience message" maxLength={500} value={audienceDraft} onChange={e=>setAudienceDraft(e.target.value)}/><button type="submit">Send</button></form></section>
           {guestError&&<p role="alert">{guestError}</p>}
         </div>
       </div>}
