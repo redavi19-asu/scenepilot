@@ -1998,7 +1998,21 @@ export class ScenePilotRoom {
       return;
     }
 
-    // Public guest credentials never grant operator or director privileges.
+    // Separate private audio signaling; never route these tracks into Program.
+    if (["guest-talk:offer","guest-talk:answer","guest-talk:ice","guest-talk:end"].includes(event)) {
+      const target=this.sessions.get(payload.target);
+      if(!target)return;
+      const isDirector=session.role==="director" && this.activeDirectorId===session.id;
+      const isWaitingGuest=c=>c?.isGuest && c.role==="guest-waiting";
+      const outgoing=isDirector && isWaitingGuest(target);
+      const incoming=isWaitingGuest(session) && target.id===this.activeDirectorId && target.role==="director";
+      if(!outgoing&&!incoming)return;
+      if(event==="guest-talk:offer"&&!outgoing)return;
+      if(event==="guest-talk:answer"&&!incoming)return;
+      this.send(target,event,{from:session.id,description:payload.description,candidate:payload.candidate});
+      return;
+    }
+        // Public guest credentials never grant operator or director privileges.
     if (session.isGuest) {
       if (event === "audience:join" && !session.role) {
         if ([...this.sessions.values()].filter(s=>s.isGuest).length > 200) { session.ws.close(1008,"Room full"); return; }
@@ -2039,6 +2053,7 @@ export class ScenePilotRoom {
       if (event === "guest:admit" && guest?.isGuest && guest.role === "guest-waiting") {
         const slotId = this.assignSlot(null, guest.id);
         if (!slotId) { this.send(session, "guest:error", {message:"All camera slots are occupied."}); return; }
+        this.send(guest,"guest-talk:end",{from:session.id});
         guest.role = "camera";
         const camera = { socketId: guest.id, name: guest.guestName, slotId, connected: true, guest: true, guestMode: guest.guestMode };
         this.cameras.set(guest.id, camera);
