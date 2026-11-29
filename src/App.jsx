@@ -1,3 +1,4 @@
+import GuestLobby from "./GuestLobby.jsx";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Radio, Circle, Mic2, Volume2, Wifi, BatteryFull,
@@ -168,6 +169,10 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     logoImage: ""
   });
   const [showJoin, setShowJoin] = useState(false);
+  const [showGuests,setShowGuests]=useState(false);
+  const [guestInvite,setGuestInvite]=useState("");
+  const [guests,setGuests]=useState([]);
+  const [guestError,setGuestError]=useState("");
   const [cameraShareMenuOpen, setCameraShareMenuOpen] = useState(false);
   const [cameraInvite, setCameraInvite] = useState(null);
   const [cameraInviteStatus, setCameraInviteStatus] = useState("");
@@ -1184,6 +1189,9 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
+    socket.on("guest:list", setGuests);
+    const handleGuestError = data => setGuestError(data.message || "Guest action failed");
+    socket.on("guest:error", handleGuestError);
     socket.on("room:cameras", handleRoomCameras);
     socket.on("camera:joined", handleCameraJoined);
     socket.on("camera:reoffer-requested", handleCameraReofferRequested);
@@ -1203,6 +1211,8 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
       disposed = true;
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
+      socket.off("guest:list", setGuests);
+      socket.off("guest:error", handleGuestError);
       socket.off("room:cameras", handleRoomCameras);
       socket.off("camera:joined", handleCameraJoined);
       socket.off("camera:reoffer-requested", handleCameraReofferRequested);
@@ -4086,6 +4096,7 @@ async function enableCamera() {
 
         <div className="top-actions">
           <span className="network"><i/> {signalStatus}{mediaRelayLimited && " • ⚠ RELAY OFFLINE — LIMITED NETWORK"}</span>
+          <button type="button" onClick={()=>{setShowGuests(true);socket.emit("guest:list",{});}}><Users size={18}/> GUESTS</button>
           <div className="camera-share-control">
             <button
               className="camera-share-trigger"
@@ -5552,6 +5563,25 @@ async function enableCamera() {
 
       <StudioGuide open={showTips} onClose={() => setShowTips(false)} />
 
+      {showGuests && <div className="modal-backdrop" onClick={()=>setShowGuests(false)}>
+        <div className="join-modal" onClick={e=>e.stopPropagation()}>
+          <button className="modal-close" onClick={()=>setShowGuests(false)}><X/></button>
+          <GuestLobby inviteUrl={guestInvite} guests={guests}
+            onCreateInvite={async ()=>{
+              const response=await apiFetch("/api/guest/invite",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({room:roomCode})});
+              const data=await response.json();
+              if(!response.ok||!data.invite?.token)throw Error(data.error||"Invitation failed");
+              const q=new URLSearchParams({network:data.invite.networkId,room:data.invite.room,join:data.invite.token});
+              setGuestInvite(publicOrigin()+"/guest?"+q);
+            }}
+            onAdmit={id=>{setGuestError("");socket.emit("guest:admit",{id});}}
+            onDisconnect={id=>socket.emit("guest:disconnect",{id})}
+            onMute={(id,muted)=>{updateCameraAudio(id,{muted});setGuests(list=>list.map(g=>g.id===id?{...g,muted}:g));}}
+          />
+          <p>Admitted guests appear in Multiview. Use Preview and TAKE to put them on air. Enable their microphone in Master Audio.</p>
+          {guestError&&<p role="alert">{guestError}</p>}
+        </div>
+      </div>}
       {showJoin && (
         <div className="modal-backdrop" onClick={() => setShowJoin(false)}>
           <div className="join-modal" onClick={e => e.stopPropagation()}>
