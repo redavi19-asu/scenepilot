@@ -1802,6 +1802,7 @@ export class ScenePilotRoom {
       id: crypto.randomUUID(),
       ws: server,
       role: null,
+      isGuest: request.headers.get("X-ScenePilot-Guest") === "1",
       canDirect: request.headers.get("X-ScenePilot-Can-Direct") === "1",
       userId: request.headers.get("X-ScenePilot-User-Id") || null,
       displayName: request.headers.get("X-ScenePilot-Display-Name") || "",
@@ -1996,6 +1997,42 @@ export class ScenePilotRoom {
       return;
     }
 
+    // Public guest credentials never grant operator or director privileges.
+    if (session.isGuest) {
+      if (event === "guest:join" && !session.role) {
+        if ([...this.sessions.values()].filter(s => s.role === "guest-waiting").length >= 24) {
+          this.send(session, "guest:status", { status: "full" }); session.ws.close(1008, "Lobby full"); return;
+        }
+        session.role = "guest-waiting";
+        session.guestName = String(payload.name || "Guest").trim().slice(0, 60) || "Guest";
+        session.guestMode = payload.mode === "audio" ? "audio" : "video";
+        this.send(session, "guest:status", { status: "waiting" });
+        this.sendGuestList();
+        return;
+      }
+      if (session.role !== "camera" || !["webrtc:answer", "webrtc:ice", "camera:request-offer"].includes(event)) return;
+    }
+    if (event === "guest:list" || event === "guest:admit" || event === "guest:disconnect") {
+      if (session.role !== "director" || this.activeDirectorId !== session.id) return;
+      const guest = this.sessions.get(payload.id);
+      if (event === "guest:admit" && guest?.isGuest && guest.role === "guest-waiting") {
+        const slotId = this.assignSlot(null, guest.id);
+        if (!slotId) { this.send(session, "guest:error", {message:"All camera slots are occupied."}); return; }
+        guest.role = "camera";
+        const camera = { socketId: guest.id, name: guest.guestName, slotId, connected: true, guest: true, guestMode: guest.guestMode };
+        this.cameras.set(guest.id, camera);
+        this.send(guest, "guest:status", {status:"admitted"});
+        this.send(session, "camera:joined", camera);
+      }
+      if (event === "guest:disconnect" && guest?.isGuest) {
+        this.send(guest, "guest:status", {status:"ended"});
+        this.removeSession(guest);
+        try { guest.ws.close(1000, "Guest disconnected"); } catch {}
+      }
+      this.sendGuestList();
+      return;
+    }
+
     if (event === "director:join") {
       if (!session.canDirect || session.role === "camera") {
         this.send(session, "director:denied", {
@@ -2041,6 +2078,7 @@ export class ScenePilotRoom {
       this.send(session, "director:granted", {
         socketId: session.id
       });
+      this.sendGuestList();
 
       this.send(
         session,
@@ -2386,10 +2424,15 @@ export class ScenePilotRoom {
     }
   }
 
+  sendGuestList() {
+    this.send(this.getActiveDirector(), "guest:list", [...this.sessions.values()].filter(s => s.isGuest && ["guest-waiting","camera"].includes(s.role)).map(s => ({id:s.id,name:s.guestName,mode:s.guestMode,status:s.role === "camera" ? "admitted" : "waiting"})));
+  }
+
   removeSession(session) {
     if (!this.sessions.has(session.id)) return;
 
     this.sessions.delete(session.id);
+    if (session.isGuest) this.sendGuestList();
 
     if (session.role === "camera") {
       const removedSlot = this.cameras.get(session.id)?.slotId;
@@ -2677,13 +2720,13 @@ async function ensureCameraInviteSchema(env) {
   ).run();
 }
 
-async function createCameraInvite(env, userId, networkId, roomCode) {
+async function createCameraInvite(env, userId, networkId, roomCode, guest = false) {
   await ensureCameraInviteSchema(env);
 
-  const token = randomToken(24);
+  const token = (guest ? "guest_" : "") + randomToken(24);
   const tokenHash = await sha256(token);
   const now = Date.now();
-  const expiresAt = now + 8 * 60 * 60 * 1000;
+  const expiresAt = now + (guest ? 2 : 8) * 60 * 60 * 1000;
 
   await env.DB.batch([
     env.DB.prepare(
@@ -2703,9 +2746,9 @@ async function validCameraJoinToken(
   env,
   networkId,
   roomCode,
-  joinToken
+  joinToken, guest = false
 ) {
-  if (!networkId || !roomCode || !joinToken) return false;
+  if (!networkId || !roomCode || !joinToken || joinToken.startsWith("guest_") !== guest) return false;
 
   await ensureCameraInviteSchema(env);
   const tokenHash = await sha256(joinToken);
@@ -2761,7 +2804,8 @@ async function handleDirectorMediaIce(request, env) {
   const camera = !member && (hasStudioAccess(user) || env.ALLOW_LEGACY_CAMERA_INVITES === "true") && await validCameraJoinToken(
     env, networkId, room, String(body.join || "")
   );
-  if (!member && !camera) {
+  const guest = await validCameraJoinToken(env, networkId, room, String(body.join || ""), true);
+  if (!member && !camera && !guest) {
     return json({ error: "This production camera session is not authorized." }, 403);
   }
   try {
@@ -2777,6 +2821,7 @@ async function handleCameraInvite(request, env) {
   if (auth.response) return auth.response;
 
   const body = await readJson(request);
+  const guest = new URL(request.url).pathname === "/api/guest/invite";
   const roomCode = String(body.room || "")
     .trim()
     .replace(/[^A-Za-z0-9_-]/g, "")
@@ -2790,7 +2835,7 @@ async function handleCameraInvite(request, env) {
     env,
     auth.user.id,
     auth.network.id,
-    roomCode
+    roomCode, guest
   );
 
   return json({
@@ -3869,7 +3914,7 @@ async function handleApi(request, env, url) {
     return handleCameraAccess(request, env);
   }
 
-  if (url.pathname === "/api/camera/invite" && request.method === "POST") {
+  if (["/api/camera/invite", "/api/guest/invite"].includes(url.pathname) && request.method === "POST") {
     return handleCameraInvite(request, env);
   }
 
@@ -4122,7 +4167,8 @@ export default {
         joinToken
       );
 
-      if (!memberAccess && !cameraAccess) {
+      const guestAccess = await validCameraJoinToken(env, networkId, room, joinToken, true);
+      if (!memberAccess && !cameraAccess && !guestAccess) {
         return json({
           error: "This Urban Director Studio network link is invalid or no longer active."
         }, 403);
@@ -4130,7 +4176,7 @@ export default {
 
       const headers = new Headers(request.headers);
       const canDirect = Boolean(
-        memberAccess &&
+        !guestAccess && memberAccess &&
         user &&
         user.status === "active" &&
         user.accessStatus === "active"
@@ -4141,6 +4187,7 @@ export default {
         canDirect ? "1" : "0"
       );
       headers.set("X-ScenePilot-Network-Id", networkId);
+      headers.set("X-ScenePilot-Guest", guestAccess ? "1" : "0");
 
       if (user?.id) {
         headers.set("X-ScenePilot-User-Id", user.id);
