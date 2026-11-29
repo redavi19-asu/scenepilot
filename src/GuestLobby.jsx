@@ -29,9 +29,9 @@ export default function GuestLobby({ inviteUrl = "", guests = [], onCreateInvite
       {guests.length === 0 && <p>No guests connected.</p>}
       {guests.map(guest => <div key={guest.id}>
         <strong>{guest.name || "Guest"}</strong>
-        <span> {guest.mode === "audio" ? "Audio only" : "Video"} · {guest.status === "live" ? "On air" : "Waiting"}</span>
-        {guest.status !== "live" && <button disabled={busy || !onAdmit} onClick={() => run(onAdmit, guest.id)}>Bring on air</button>}
-        {guest.status === "live" && <button disabled={busy || !onMute} onClick={() => run(onMute, guest.id, !guest.muted)}>{guest.muted ? "Unmute" : "Mute"}</button>}
+        <span> {guest.mode === "audio" ? "Audio only" : "Video"} · {guest.status === "admitted" ? "Admitted — use Preview / TAKE" : "Waiting"}</span>
+        {guest.status !== "admitted" && <button disabled={busy || !onAdmit} onClick={() => run(onAdmit, guest.id)}>Admit to studio</button>}
+        {guest.status === "admitted" && <button disabled={busy || !onMute} onClick={() => run(onMute, guest.id, !guest.muted)}>{guest.muted ? "Unmute" : "Mute"}</button>}
         <button disabled={busy || !onDisconnect} onClick={() => run(onDisconnect, guest.id)}>Disconnect</button>
       </div>)}
       {error && <p role="alert">{error}</p>}
