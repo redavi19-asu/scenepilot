@@ -1785,6 +1785,7 @@ export class ScenePilotRoom {
     this.cameras = new Map();
     this.activeDirectorId = null;
     this.liveSlots = [];
+    this.audienceMessages = [];
   }
 
   async fetch(request) {
@@ -1999,7 +2000,19 @@ export class ScenePilotRoom {
 
     // Public guest credentials never grant operator or director privileges.
     if (session.isGuest) {
-      if (event === "guest:join" && !session.role) {
+      if (event === "audience:join" && !session.role) {
+        if ([...this.sessions.values()].filter(s=>s.isGuest).length > 200) { session.ws.close(1008,"Room full"); return; }
+        session.role = "audience";
+        session.guestName = String(payload.name || "Viewer").trim().slice(0,60) || "Viewer";
+        this.send(session,"audience:ready",{id:session.id,messages:this.audienceMessages}); return;
+      }
+      if (event === "audience:chat" && ["audience","guest-waiting","camera"].includes(session.role)) {
+        if (Date.now()-(session.lastAudienceMessage||0)<2000) return;
+        const body=String(payload.text||"").trim().slice(0,500); if(!body)return;
+        session.lastAudienceMessage=Date.now();
+        this.publishAudienceMessage({id:crypto.randomUUID(),senderId:session.id,name:session.guestName,text:body,source:"Urban Director",at:Date.now()}); return;
+      }
+      if (event === "guest:join" && (!session.role || session.role === "audience")) {
         if ([...this.sessions.values()].filter(s => s.role === "guest-waiting").length >= 24) {
           this.send(session, "guest:status", { status: "full" }); session.ws.close(1008, "Lobby full"); return;
         }
@@ -2011,6 +2024,14 @@ export class ScenePilotRoom {
         return;
       }
       if (session.role !== "camera" || !["webrtc:answer", "webrtc:ice", "camera:request-offer"].includes(event)) return;
+    }
+    if (["audience:list","audience:invite","audience:chat","audience:remove"].includes(event)) {
+      if(session.role!=="director" || this.activeDirectorId!==session.id)return;
+      if(event==="audience:list")this.send(session,"audience:history",this.audienceMessages);
+      if(event==="audience:invite"){const viewer=this.sessions.get(payload.id);if(viewer?.isGuest && viewer.role==="audience")this.send(viewer,"audience:invited",{});}
+      if(event==="audience:chat"){const body=String(payload.text||"").trim().slice(0,500);if(body)this.publishAudienceMessage({id:crypto.randomUUID(),name:"Director",text:body,source:"Urban Director",at:Date.now()});}
+      if(event==="audience:remove"){this.audienceMessages=this.audienceMessages.filter(m=>m.id!==payload.id);this.broadcastAudience("audience:history",this.audienceMessages);}
+      return;
     }
     if (event === "guest:list" || event === "guest:admit" || event === "guest:disconnect") {
       if (session.role !== "director" || this.activeDirectorId !== session.id) return;
@@ -2424,6 +2445,13 @@ export class ScenePilotRoom {
     }
   }
 
+  broadcastAudience(event,payload) {
+    for(const s of this.sessions.values())if(s.id===this.activeDirectorId || (s.isGuest && s.role))this.send(s,event,payload);
+  }
+  publishAudienceMessage(message) {
+    this.audienceMessages=[...this.audienceMessages,message].slice(-100);
+    this.broadcastAudience("audience:message",message);
+  }
   sendGuestList() {
     this.send(this.getActiveDirector(), "guest:list", [...this.sessions.values()].filter(s => s.isGuest && ["guest-waiting","camera"].includes(s.role)).map(s => ({id:s.id,name:s.guestName,mode:s.guestMode,status:s.role === "camera" ? "admitted" : "waiting"})));
   }
