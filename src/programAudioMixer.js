@@ -21,6 +21,7 @@ export function collectProgramAudioSources(state = {}) {
 }
 
 export function programAudioGain(source, state, anySolo) {
+  if (source.id === "screen-share" && state.socialReturn && !state.screenOnAir) return 0;
   if (state.privateTalk && source.id === "director") return 0;
   if (source.guest && !(state.liveGuestSlots || []).map(String).includes(String(source.slotId))) return 0;
   if (source.id === "soundboard") return state.standby ? 0 : 1;
