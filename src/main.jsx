@@ -69,15 +69,18 @@ class UrbanDirectorErrorBoundary extends Component {
 function openScenePilotUrl(value, allowRepeat = false) {
   try {
     const url = new URL(value);
-    if (!["urbandirectorstudio:", "scenepilot:"].includes(url.protocol) || url.hostname !== "camera") return;
+    if (!["urbandirectorstudio:", "scenepilot:"].includes(url.protocol) || !["camera", "controller"].includes(url.hostname)) return;
 
-    const cameraParams = new URLSearchParams({ camera: "1" });
-    for (const key of ["network", "room", "join"]) {
+    const controller = url.hostname === "controller";
+    const cameraParams = new URLSearchParams(controller ? { controller: "1" } : { camera: "1" });
+    for (const key of controller ? ["network", "room"] : ["network", "room", "join"]) {
       const item = url.searchParams.get(key);
       if (item && item.length <= 512) cameraParams.set(key, item);
     }
-    const target = `/app?${cameraParams.toString()}`;
-    const current = `${window.location.pathname}${window.location.search}`;
+    const invite = new URLSearchParams(url.hash.slice(1)).get("invite") || "";
+    if (controller && (!invite || invite.length > 200)) return;
+    const target = `/app?${cameraParams.toString()}${controller ? `#invite=${encodeURIComponent(invite)}` : ""}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     const launchKey = `scenepilot:last-launch:${url.href}`;
 
     if (

@@ -11,6 +11,7 @@ import {
   Monitor, Film, Layers3, Server, Globe2, CheckCircle2, Trash2, RefreshCw, Copy
 } from "lucide-react";
 import App, { ScenePilotSplash } from "./App.jsx";
+import DirectorController, { DirectorAppHandoff } from "./DirectorController.jsx";
 import TurnstileWidget from "./TurnstileWidget.jsx";
 import { socket } from "./socket";
 import { getDirectorIceServers } from "./iceServers";
@@ -2902,6 +2903,9 @@ export default function ScenePilotPortal() {
   if (cleanPath === "/camera-open") {
     return <CameraAppHandoff/>;
   }
+
+  if (cleanPath === "/director-open") return <DirectorAppHandoff/>;
+  if (params.get("controller") === "1") return <DirectorController/>;
 
   if (cameraMode) {
     if (loading) return <div className="sp-portal-loading">LOADING ACCOUNT...</div>;
