@@ -1,12 +1,13 @@
 import { signalUrl } from "./runtimeApi.js";
 
-class ScenePilotSocket {
+export class ScenePilotSocket {
   constructor() {
     this.ws = null;
     this.room = null;
     this.network = null;
     this.joinToken = null;
     this.signalTicket = null;
+    this.controllerToken = null;
     this.listeners = new Map();
     this.queue = [];
     this.wantConnected = false;
@@ -45,6 +46,8 @@ class ScenePilotSocket {
       this.emit("director:join", { room: this.room });
     } else if (this.role === "camera") {
       this.emit("camera:join", { room: this.room });
+    } else if (this.role === "controller") {
+      this.emit("controller:join");
     }
     this.wasBackgroundedAt = 0;
   }
@@ -143,7 +146,8 @@ class ScenePilotSocket {
       room: this.room,
       network: this.network,
       joinToken: this.joinToken,
-      signalTicket: this.signalTicket
+      signalTicket: this.signalTicket,
+      controllerToken: this.controllerToken
     });
 
     const ws = new WebSocket(url);
@@ -230,6 +234,7 @@ class ScenePilotSocket {
   emit(event, payload = {}) {
     if (event === "director:join") this.role = "director";
     if (event === "camera:join") this.role = "camera";
+    if (event === "controller:join") this.role = "controller";
     if (payload?.room && !this.room) {
       this.room = payload.room;
     }

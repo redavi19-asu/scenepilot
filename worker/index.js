@@ -10,6 +10,7 @@ import { handleSocialAuth } from "./social-auth.js";
 import { handleDesktopAuth } from "./desktop-auth.js";
 import { requestPasswordReset, resetPassword } from "./password-recovery.js";
 import { issueDirectorIceServers } from "./director-turn.js";
+import { DirectorControllers } from "./directorControllers.js";
 
 const SESSION_COOKIE = "sp_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -1785,11 +1786,17 @@ export class ScenePilotRoom {
     this.cameras = new Map();
     this.activeDirectorId = null;
     this.liveSlots = [];
+    this.directorControllers = new DirectorControllers(this);
   }
 
   async fetch(request) {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Urban Director Studio WebSocket endpoint", { status: 426 });
+    }
+
+    const controllerToken = request.headers.get("X-ScenePilot-Controller-Token") || "";
+    if (controllerToken && !this.directorControllers.validInvite(controllerToken)) {
+      return new Response("Director invite expired or controls locked.", { status: 403 });
     }
 
     const pair = new WebSocketPair();
@@ -1803,6 +1810,8 @@ export class ScenePilotRoom {
       ws: server,
       role: null,
       canDirect: request.headers.get("X-ScenePilot-Can-Direct") === "1",
+      controllerOnly: Boolean(controllerToken),
+      controllerToken,
       userId: request.headers.get("X-ScenePilot-User-Id") || null,
       displayName: request.headers.get("X-ScenePilot-Display-Name") || "",
       lastSeenAt: Date.now()
@@ -1856,6 +1865,7 @@ export class ScenePilotRoom {
     // lease, keep the session registered, and let the client reclaim the room.
     if (Date.now() - director.lastSeenAt > 90000) {
       this.activeDirectorId = null;
+      this.directorControllers.lock("The first Director paused. Ask for a new Director invite when they return.");
       director.role = "standby";
       this.send(director, "director:available", {
         reason: "lease_expired",
@@ -1982,7 +1992,9 @@ export class ScenePilotRoom {
     }
 
     const event = message?.event;
+    if (typeof event !== "string") return;
     const payload = message?.payload || {};
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
 
     session.lastSeenAt = Date.now();
     this.pruneCameraSessions();
@@ -1995,6 +2007,10 @@ export class ScenePilotRoom {
       this.getActiveDirector();
       return;
     }
+
+    if (this.directorControllers.handle(session, event, payload)) return;
+    // Delegated credentials grant only the allowlisted controller protocol.
+    if (session.controllerOnly) return;
 
     if (event === "director:join") {
       if (!session.canDirect || session.role === "camera") {
@@ -2013,6 +2029,7 @@ export class ScenePilotRoom {
         // user's connection steal the production.
         if (currentDirector.userId && session.userId &&
             currentDirector.userId === session.userId) {
+          this.directorControllers.lock("Director control moved to another device. Ask for a new invite.");
           currentDirector.role = "standby";
           this.send(currentDirector, "director:denied", {
             reason: "director_replaced",
@@ -2041,6 +2058,7 @@ export class ScenePilotRoom {
       this.send(session, "director:granted", {
         socketId: session.id
       });
+      this.directorControllers.status();
 
       this.send(
         session,
@@ -2389,6 +2407,7 @@ export class ScenePilotRoom {
   removeSession(session) {
     if (!this.sessions.has(session.id)) return;
 
+    this.directorControllers.remove(session);
     this.sessions.delete(session.id);
 
     if (session.role === "camera") {
@@ -4096,6 +4115,23 @@ export default {
         }, 400);
       }
 
+      const controllerToken = String(url.searchParams.get("controller") || "");
+      if (controllerToken) {
+        if (controllerToken.length > 200 || networkId.length > 100 || room.length > 100) {
+          return json({ error: "Invalid Director invite." }, 403);
+        }
+        // Invitation validation happens in the addressed room before upgrading.
+        // Never forward client-supplied identity/Director permission headers.
+        const headers = new Headers(request.headers);
+        headers.delete("X-ScenePilot-User-Id");
+        headers.delete("X-ScenePilot-Display-Name");
+        headers.set("X-ScenePilot-Can-Direct", "0");
+        headers.set("X-ScenePilot-Network-Id", networkId);
+        headers.set("X-ScenePilot-Controller-Token", controllerToken);
+        const id = env.ROOMS.idFromName(`${networkId}:${room}`);
+        return env.ROOMS.get(id).fetch(new Request(request, { headers }));
+      }
+
       let user = null;
 
       try {
@@ -4129,6 +4165,9 @@ export default {
       }
 
       const headers = new Headers(request.headers);
+      headers.delete("X-ScenePilot-Controller-Token");
+      headers.delete("X-ScenePilot-User-Id");
+      headers.delete("X-ScenePilot-Display-Name");
       const canDirect = Boolean(
         memberAccess &&
         user &&

@@ -34,6 +34,8 @@ const ReplayStudio = lazy(() => import("./ReplayStudio"));
 const BroadcastPanel = lazy(() => import("./BroadcastPanel"));
 const BroadcastGraphics = lazy(() => import("./BroadcastGraphics"));
 import { apiFetch, publicOrigin } from "./runtimeApi";
+import { useDirectorController } from "./useDirectorController";
+import DirectorSharing from "./DirectorSharing";
 
 const qualityProfiles = {
   "1080p": { width: 1920, height: 1080, fps: 30, label: "1080P" },
@@ -143,6 +145,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
   const recordingBufferUiAtRef = useRef(0);
   const programCanvasRef = useRef(null);
   const programCompositeStreamRef = useRef(null);
+  const controllerPreviewRef = useRef(null);
   const programRenderFrameRef = useRef(0);
   const programVideoElementsRef = useRef({});
   const graphicsAssetsRef = useRef({ logo: null, topic: null });
@@ -197,6 +200,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     return () => window.removeEventListener("scenepilot:relay-health", handler);
   }, []);
   const [directorLockMessage, setDirectorLockMessage] = useState("");
+  const [directorActive, setDirectorActive] = useState(false);
   const [cameraLinkError, setCameraLinkError] = useState("");
   const cameraVideoSupported = supportsWebRTC();
   const [isOnAir, setIsOnAir] = useState(false);
@@ -298,6 +302,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     wirelessCameras,
     remoteStreams,
     programComposition,
+    previewComposition: { mode: compositionMode, primary: preview, secondary: secondaryPreview },
     programTransition,
     cameras
   };
@@ -1158,16 +1163,19 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     };
 
     const handleDisconnect = () => {
+      setDirectorActive(false);
       setSignalStatus("SIGNAL DISCONNECTED");
     };
 
     const handleDirectorGranted = () => {
+      setDirectorActive(true);
       setDirectorLockMessage("");
       setSignalStatus("DIRECTOR ACTIVE");
       socket.emit("program:update", { room: roomCode, liveSlots: programCameraSlots(programSourcesRef.current?.programComposition, programAudioStateRef.current?.standby) });
     };
 
     const handleDirectorDenied = payload => {
+      setDirectorActive(false);
       setDirectorLockMessage(
         payload?.message ||
         "This production already has an active Director."
@@ -1531,11 +1539,11 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     ctx.restore();
   }
 
-  function drawProgramLayout(ctx, width, height) {
+  function drawProgramLayout(ctx, width, height, composition = programSourcesRef.current?.programComposition) {
     const live = programSourcesRef.current;
-    const mode = live?.programComposition?.mode || "single";
-    const primary = live?.programComposition?.primary;
-    const secondary = live?.programComposition?.secondary;
+    const mode = composition?.mode || "single";
+    const primary = composition?.primary;
+    const secondary = composition?.secondary;
 
     if (mode === "split") {
       drawVideoCover(ctx, sourceVideoForSlot(primary), 0, 0, width / 2, height);
@@ -1879,6 +1887,35 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
     programLastFrameRef.current = null;
   }
 
+  function startControllerPreview() {
+    if (controllerPreviewRef.current) return controllerPreviewRef.current.stream;
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 360;
+    if (!canvas.captureStream) return null;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const state = { stream: canvas.captureStream(15), frame: 0, lastAt: 0 };
+    controllerPreviewRef.current = state;
+    const render = now => {
+      if (now - state.lastAt >= 65) {
+        drawProgramLayout(ctx, canvas.width, canvas.height, programSourcesRef.current?.previewComposition);
+        state.lastAt = now;
+      }
+      state.frame = requestAnimationFrame(render);
+    };
+    state.frame = requestAnimationFrame(render);
+    return state.stream;
+  }
+
+  function stopControllerPreview() {
+    const state = controllerPreviewRef.current;
+    if (state) {
+      cancelAnimationFrame(state.frame);
+      state.stream.getTracks().forEach(track => track.stop());
+      controllerPreviewRef.current = null;
+    }
+  }
+
   // Synchronize routing whenever a source, fader, solo/mute, main picture,
   // master selection, or standby changes. Never replace the output track.
   useEffect(() => {
@@ -2088,7 +2125,7 @@ function App({ user = null, onLogout = null, onDeleteAccount = null, cameraSigna
 
     productionRecordersRef.current = [];
     productionChunksRef.current = [];
-    stopProgramCompositor();
+    if (!controllerSharing.controllerId) stopProgramCompositor();
     setRecording(false);
     recordingBufferedBytesRef.current = 0;
     recordingBufferUiAtRef.current = 0;
@@ -3302,6 +3339,35 @@ async function enableCamera() {
     setPreviewDirty(true);
   }
 
+  const sharedDirectorSources = [
+    ...wirelessCameras.map(camera => ({ id: camera.slotId, name: displayNameForCamera(camera.slotId) })),
+    ...Object.keys(demoStills).filter(id => !wirelessCameras.some(camera => camera.slotId === Number(id)))
+      .map(id => ({ id: Number(id), name: displayNameForCamera(Number(id)) })),
+    ...(directorStream ? [{ id: DIRECTOR_SOURCE, name: "DIRECTOR CAMERA" }] : []),
+    ...(screenStream ? [{ id: SCREEN_SOURCE, name: "SHARED SCREEN" }] : [])
+  ];
+  const controllerSharing = useDirectorController({
+    enabled: !showCamera && directorActive, network: networkId, room: roomCode,
+    snapshot: { preview, secondaryPreview, mainCamera, compositionMode, programComposition, transition, duration, standby, sources: sharedDirectorSources },
+    getStreams: () => ({ program: startProgramCompositor(), preview: startControllerPreview() }),
+    releasePreview: stopControllerPreview,
+    command: ({ action, value }) => {
+      if (["preview", "secondary", "main"].includes(action) && !sharedDirectorSources.some(source => source.id === value)) return "That source is no longer connected.";
+      if (action === "preview") { setPreview(value); setPreviewDirty(true); }
+      else if (action === "secondary") { setSecondaryPreview(value); setPreviewDirty(true); }
+      else if (action === "main") setMainCamera(value);
+      else if (action === "take") {
+        if (!preview) return "Choose a Preview source before TAKE.";
+        if (["split", "pip"].includes(compositionMode) && !secondaryPreview) return "Choose a second picture before TAKE.";
+        take();
+      } else if (action === "layout") chooseCompositionMode(value);
+      else if (action === "transition") setTransition(value);
+      else if (action === "duration") setDuration(value);
+      else if (action === "standby") { standbyRef.current = value; setStandby(value); }
+      return "";
+    }
+  });
+
   function _loadLocalClip(file) {
     if (!file) return;
 
@@ -3943,7 +4009,7 @@ async function enableCamera() {
 
   const batteryLabelForCamera = cameraBatteryLabel;
 
-  const displayNameForCamera = slotId => {
+  function displayNameForCamera(slotId) {
     if (!slotId) return "NO SOURCE SELECTED";
     if (slotId === DIRECTOR_SOURCE) return "DIRECTOR CAM";
     if (slotId === SCREEN_SOURCE) return "SCREEN / WINDOW";
@@ -3952,7 +4018,7 @@ async function enableCamera() {
     if (savedName) return savedName;
 
     return `USER ${String(slotId).padStart(2, "0")}`;
-  };
+  }
 
   const openSetNames = () => {
     const next = {};
@@ -4267,6 +4333,7 @@ async function enableCamera() {
       )}
 
       <div className="mobile-production-dock" aria-hidden="true"/>
+      <DirectorSharing sharing={controllerSharing} network={networkId} room={roomCode} disabled={!directorActive}/>
       <div className="director-floating-switcher" aria-label="Quick Program controls">
         <button
           type="button"
@@ -4448,6 +4515,7 @@ async function enableCamera() {
             <div className="monitor-head">
               <span>PROGRAM</span>
               <div className="program-head-status">
+                <button type="button" className="program-fullsize-button" onClick={() => setExpandedMonitor("program")} aria-label="Show Program full size"><Maximize2 size={14}/> FULL SIZE</button>
                 <PopoutHandle workspace={popoutWorkspace} view="program"><MonitorUp size={14}/> POP OUT</PopoutHandle>
                 <span className={`program-live-status ${standby || (!programComposition.primary && instantReplayMode !== "program") ? "standby" : "live"}`}>
                   <i/> {standby ? "PROGRAM STANDBY" : !programComposition.primary && instantReplayMode !== "program" ? "PROGRAM EMPTY" : "PROGRAM LIVE"}
@@ -4546,12 +4614,12 @@ async function enableCamera() {
               </span>
               <button
                 type="button"
-                className="fullscreen"
+                className={expandedMonitor === "program" ? "program-exit-fullsize" : "fullscreen"}
                 onClick={() => setExpandedMonitor(current => current === "program" ? null : "program")}
-                title={expandedMonitor === "program" ? "Exit full screen program" : "Expand program"}
-                aria-label={expandedMonitor === "program" ? "Exit full screen program" : "Expand program"}
+                title={expandedMonitor === "program" ? "Exit full size Program" : "Show Program full size"}
+                aria-label={expandedMonitor === "program" ? "Exit full size Program" : "Show Program full size"}
               >
-                {expandedMonitor === "program" ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}
+                {expandedMonitor === "program" ? <><X size={22}/> EXIT FULL SIZE</> : <Maximize2 size={17}/>}
               </button>
             </div>
           </div>

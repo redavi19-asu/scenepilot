@@ -52,7 +52,7 @@ export async function apiFetch(path, options = {}) {
   });
 }
 
-export function signalUrl({ room, network, joinToken = "", signalTicket = "" }) {
+export function signalUrl({ room, network, joinToken = "", signalTicket = "", controllerToken = "" }) {
   const base = new URL(publicOrigin());
   base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
   base.pathname = "/signal";
@@ -61,5 +61,6 @@ export function signalUrl({ room, network, joinToken = "", signalTicket = "" }) 
   base.searchParams.set("network", network || "");
   if (joinToken) base.searchParams.set("join", joinToken);
   if (signalTicket) base.searchParams.set("ticket", signalTicket);
+  if (controllerToken) base.searchParams.set("controller", controllerToken);
   return base.toString();
 }
